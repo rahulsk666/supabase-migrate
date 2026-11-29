@@ -1,0 +1,5 @@
+# Versions this tool was tested with. The read-only guard uses supabase-py
+# internals, so test before upgrading (preflight warns on other versions).
+supabase==2.34.1
+httpx==0.28.1
+python-dotenv==1.2.4
