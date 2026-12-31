@@ -33,6 +33,25 @@ cp .env.example .env               # fill in both projects
 supabase login
 ```
 
+Anon and publishable keys cannot run a migration. The public URL alone is not enough: users, password hashes, schema, private rows, and functions all need a secret key plus a logged-in Supabase CLI.
+
+---
+
+## Local UI
+
+```bash
+python -m migrator.app
+```
+
+Open `http://127.0.0.1:8765`. The server binds to localhost only. Paste the source and target URLs and `sb_secret_...` keys, then:
+
+1. **Preflight** — read-only checks on both projects
+2. **Dry-run** — show what a migrate would do; writes nothing
+3. **Migrate** — enabled only after a successful dry-run with the same URLs, keys, and flags
+4. **Diff** / **Verify** — compare the two projects
+
+The source is labeled read-only. The UI never offers a write against it. Changing a field after dry-run disables Migrate until you dry-run again. Secret keys stay in the local form and a private temp env file that is deleted after each run.
+
 ---
 
 ## Quick start
@@ -47,6 +66,8 @@ python supabase_migrate.py --preflight --project-dir ../my-app
 python supabase_migrate.py --dry-run --project-dir ../my-app
 
 # 3. Migrate: schema, users, passwords, bans, data, storage
+#    Interactive runs ask for a dry-run first. Non-interactive runs need
+#    --confirm-migrate, and only after that dry-run.
 python supabase_migrate.py --project-dir ../my-app
 
 # 4. Confirm: must report no differences
@@ -70,7 +91,8 @@ Logs go to the terminal and to `migration.log`. Both can contain project data, s
 | `--preflight` | Check whether the projects can be migrated (read-only on both). **Also runs before every real run, which refuses to start on any FAIL** |
 | `--diff` | Show every difference: users, passwords, bans, rows (with changed columns) and files. Read-only on both |
 | `--verify-only` | Compare counts: users, matching passwords and bans, rows per table, files per bucket |
-| `--dry-run` | Show what a run would do. Writes nothing |
+| `--dry-run` | Show what a run would do. Writes nothing. Required before a real migrate |
+| `--confirm-migrate` | Skip the interactive dry-run prompt. Use only after a dry-run with the same flags |
 | `--project-dir DIR` | Your app folder containing `supabase/` |
 | `--schema-from migrations\|source` | Schema from `--project-dir` migrations (default when given) or a dump of the source |
 | `--schemas a,b` | App schemas to copy (default: every non-Supabase schema with tables) |
@@ -188,6 +210,7 @@ Webhook headers are copied from the source, secrets included, so you don't need 
 | `... doesn't exist on the target: run the schema phase first` | Run without `--skip-schema`, or fix drift |
 | `query on <ref> failed: ...` | Not logged in (`supabase login`), or no access to that project |
 | `Blocked ... on the SOURCE project` | Something tried to write to the source. That's the guard working; report it |
+| `Migration NOT started: run --dry-run first` | A real migrate needs a dry-run first. Run `--dry-run`, then re-run with `--confirm-migrate` |
 | Verification `MISMATCH` right after a run | The source changed during the run (it's live). Run `--diff`; a catch-up run copies the rest |
 | `OK, N extra kept` in verification | Rows kept with `--keep-extra-rows` |
 | Duplicate-key error while writing | A row clashes on a unique column with a target row that isn't on the source (only with `--keep-extra-rows`). Remove or keep one of them, then re-run |

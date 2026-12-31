@@ -17,6 +17,47 @@ from migrator.phases.storage import migrate_storage
 from migrator.phases.users import migrate_users
 
 
+def prompt_yes(question: str, default: bool) -> bool:
+    """Ask a yes/no question on a TTY. Empty answer uses default."""
+    hint = "Y/n" if default else "y/N"
+    answer = input(f"{question} [{hint}] ").strip().lower()
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+def require_migrate_confirm(args: argparse.Namespace) -> None:
+    """Refuse a real migrate unless a dry-run already happened or the user confirms.
+
+    Interactive runs are prompted later, after a dry-run. Non-interactive runs
+    must pass --confirm-migrate, and only after a dry-run with the same flags.
+    """
+    if args.dry_run or args.preflight or args.diff or args.verify_only:
+        return
+    if args.confirm_migrate:
+        return
+    if not sys.stdin.isatty():
+        log.error("Migration NOT started: run --dry-run first, then re-run with --confirm-migrate.")
+        sys.exit(1)
+
+
+def run_phases(ctx: Ctx) -> None:
+    """Run the selected migration phases."""
+    if not ctx.args.skip_schema:
+        migrate_schema(ctx)
+    if not ctx.args.skip_users:
+        migrate_users(ctx)
+    if not ctx.args.skip_data:
+        migrate_data(ctx)
+    if not ctx.args.skip_storage:
+        migrate_storage(ctx)
+    if ctx.args.with_functions:
+        migrate_functions(ctx)
+    if ctx.args.post_migrate:
+        copy_project_config(ctx)
+        migrate_webhooks(ctx)
+
+
 def main() -> None:
     """Parse CLI arguments and run the requested migration or check mode."""
     p = argparse.ArgumentParser(description="Copy one Supabase project to another (source is read-only).")
@@ -36,6 +77,8 @@ def main() -> None:
     p.add_argument("--diff", action="store_true", help="Only show differences (read-only on both).")
     p.add_argument("--verify-only", action="store_true", help="Only compare counts.")
     p.add_argument("--dry-run", action="store_true", help="Show what would happen; write nothing.")
+    p.add_argument("--confirm-migrate", action="store_true",
+                   help="Skip the interactive dry-run prompt. Use only after a dry-run with the same flags.")
     p.add_argument("--skip-preflight", action="store_true", help="Don't run the automatic preflight.")
     p.add_argument("--skip-schema", action="store_true")
     p.add_argument("--skip-users", action="store_true")
@@ -49,7 +92,7 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=5, help="Concurrent storage transfers.")
     args = p.parse_args()
 
-    load_dotenv(args.env_file)
+    load_dotenv(args.env_file, override=True)
     setup_logging(args.log_file)
     if args.functions_from is None:
         args.functions_from = "dir" if args.project_dir else "source"
@@ -67,6 +110,22 @@ def main() -> None:
     if args.verify_only:
         sys.exit(0 if verify(ctx) else 1)
 
+    require_migrate_confirm(args)
+
+    if not args.dry_run and not args.confirm_migrate:
+        log.info("A real migrate writes to the target. Source stays read-only.")
+        if not prompt_yes("Run a dry-run first?", default=True):
+            log.error("Migration NOT started: dry-run is required first.")
+            sys.exit(1)
+        args.dry_run = True
+        ctx.dry_run = True
+        run_phases(ctx)
+        args.dry_run = False
+        ctx.dry_run = False
+        if not prompt_yes("Dry-run finished. Start the real migrate now?", default=False):
+            log.info("Migration not started.")
+            sys.exit(0)
+
     if not args.dry_run:
         if args.skip_preflight:
             log.warning("Preflight skipped (--skip-preflight).")
@@ -74,19 +133,7 @@ def main() -> None:
             log.error("Migration NOT started: preflight failed. Fix the FAIL items or pass --skip-preflight.")
             sys.exit(1)
 
-    if not args.skip_schema:
-        migrate_schema(ctx)
-    if not args.skip_users:
-        migrate_users(ctx)
-    if not args.skip_data:
-        migrate_data(ctx)
-    if not args.skip_storage:
-        migrate_storage(ctx)
-    if args.with_functions:
-        migrate_functions(ctx)
-    if args.post_migrate:
-        copy_project_config(ctx)
-        migrate_webhooks(ctx)
+    run_phases(ctx)
 
     if not args.dry_run:
         sys.exit(0 if verify(ctx) else 1)

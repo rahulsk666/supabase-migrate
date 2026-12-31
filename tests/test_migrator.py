@@ -9,11 +9,14 @@ from unittest.mock import patch
 
 import httpx
 
+from migrator.app import HOST, STATE, make_server, start_job
+from migrator.cli import require_migrate_confirm
 from migrator.context import parse_tables
 from migrator.core import guards
 from migrator.core.sql import dollar_quote, ident, lit, qualified
 from migrator.core.tables import diff_table, dumps_exact
 from migrator.core.url_rewriter import UrlRewriter
+from migrator.credentials import CredentialError, parse_project_url, validate_secret_key
 
 
 class GuardsTest(unittest.TestCase):
@@ -129,6 +132,85 @@ class EntrypointTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("--preflight", res.stdout)
             self.assertIn("--post-migrate", res.stdout)
+            self.assertIn("--confirm-migrate", res.stdout)
+
+
+class CredentialsTest(unittest.TestCase):
+    def test_parse_project_url(self) -> None:
+        ref, url = parse_project_url("https://abcdefghijklmnopqrst.supabase.co/")
+        self.assertEqual(ref, "abcdefghijklmnopqrst")
+        self.assertEqual(url, "https://abcdefghijklmnopqrst.supabase.co")
+
+    def test_parse_project_url_rejects_other_hosts(self) -> None:
+        with self.assertRaises(CredentialError):
+            parse_project_url("https://example.com")
+
+    def test_secret_key_accepted(self) -> None:
+        self.assertEqual(validate_secret_key("sb_secret_abc123", "Source"), "sb_secret_abc123")
+
+    def test_anon_and_publishable_keys_rejected(self) -> None:
+        with self.assertRaises(CredentialError):
+            validate_secret_key("sb_publishable_abc123", "Source")
+        payload = "eyJyb2xlIjoiYW5vbiJ9"  # {"role":"anon"}
+        with self.assertRaises(CredentialError):
+            validate_secret_key(f"eyJhbGciOiJub25lIn0.{payload}.sig", "Source")
+
+
+class LocalUiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        STATE.running = False
+        STATE.action = ""
+        STATE.lines = []
+        STATE.exit_code = None
+        STATE.dry_run_fingerprint = ""
+
+    def test_server_binds_localhost_only(self) -> None:
+        server = make_server(0)
+        try:
+            self.assertEqual(server.server_address[0], HOST)
+            self.assertEqual(HOST, "127.0.0.1")
+        finally:
+            server.server_close()
+
+    def test_migrate_refused_without_matching_dry_run(self) -> None:
+        code, body = start_job({
+            "action": "migrate",
+            "src_url": "https://abcdefghijklmnopqrst.supabase.co",
+            "src_key": "sb_secret_sourcekey",
+            "dst_url": "https://bcdefghijklmnopqrstu.supabase.co",
+            "dst_key": "sb_secret_targetkey",
+        })
+        self.assertEqual(code, 409)
+        self.assertTrue(body.get("need_dry_run"))
+        self.assertFalse(STATE.running)
+
+    def test_anon_key_refused_by_ui(self) -> None:
+        code, body = start_job({
+            "action": "preflight",
+            "src_url": "https://abcdefghijklmnopqrst.supabase.co",
+            "src_key": "sb_publishable_not_allowed",
+            "dst_url": "https://bcdefghijklmnopqrstu.supabase.co",
+            "dst_key": "sb_secret_targetkey",
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("publishable/anon", body["error"])
+
+
+class DryRunGateTest(unittest.TestCase):
+    def test_noninteractive_migrate_requires_confirm(self) -> None:
+        args = SimpleNamespace(dry_run=False, preflight=False, diff=False,
+                               verify_only=False, confirm_migrate=False)
+        with patch("migrator.cli.sys.stdin") as stdin, \
+                patch("migrator.cli.sys.exit", side_effect=SystemExit) as exit_mock:
+            stdin.isatty.return_value = False
+            with self.assertRaises(SystemExit):
+                require_migrate_confirm(args)
+            exit_mock.assert_called_with(1)
+
+    def test_confirm_migrate_skips_prompt(self) -> None:
+        args = SimpleNamespace(dry_run=False, preflight=False, diff=False,
+                               verify_only=False, confirm_migrate=True)
+        require_migrate_confirm(args)
 
 
 if __name__ == "__main__":
