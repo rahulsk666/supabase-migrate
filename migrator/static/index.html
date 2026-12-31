@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>supabase-migrate</title>
+  <style>
+    :root {
+      --bg: #0f1412;
+      --panel: #18201c;
+      --line: #2a3830;
+      --text: #e7efe9;
+      --muted: #c5d4cb;
+      --src: #3d8f6e;
+      --dst: #c9843a;
+      --danger: #c4544a;
+      --ok: #6fbf8a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.45 ui-sans-serif, system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    main { max-width: 980px; margin: 0 auto; padding: 28px 20px 48px; }
+    h1 { margin: 0 0 6px; font-size: 28px; }
+    .lead { color: var(--muted); margin: 0 0 22px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card h2 { margin: 0 0 10px; font-size: 16px; }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      letter-spacing: .04em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    .src .badge { background: #1d3b2e; color: var(--src); }
+    .dst .badge { background: #3b2c1a; color: var(--dst); }
+    label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
+    input[type=text], input[type=password] {
+      width: 100%;
+      background: #101613;
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px 10px;
+    }
+    .flags { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; margin-top: 8px; }
+    .flags label { color: var(--text); font-size: 14px; margin: 0; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 14px;
+      cursor: pointer;
+      background: #2b3a33;
+      color: var(--text);
+    }
+    button.primary { background: var(--src); color: #08110d; font-weight: 650; }
+    button.danger { background: var(--danger); color: white; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    #status { color: var(--muted); min-height: 1.4em; }
+    #log {
+      background: #0b100e;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      min-height: 280px;
+      max-height: 480px;
+      overflow: auto;
+      padding: 12px;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+    }
+    .note { color: var(--muted); font-size: 13px; }
+    @media (max-width: 760px) { .grid, .flags { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>supabase-migrate</h1>
+    <p class="lead">Copy one Supabase project to another. Source stays read-only. A real migrate always needs a dry-run first. This page talks only to 127.0.0.1.</p>
+
+    <div class="grid">
+      <section class="card src">
+        <h2>Source <span class="badge">READ ONLY</span></h2>
+        <label for="src_url">Project URL</label>
+        <input id="src_url" type="text" placeholder="https://xxxx.supabase.co" autocomplete="off">
+        <label for="src_key">Secret key</label>
+        <input id="src_key" type="password" placeholder="sb_secret_..." autocomplete="off">
+        <p class="note">Anon and publishable keys are refused. This project is never written.</p>
+      </section>
+      <section class="card dst">
+        <h2>Target <span class="badge">WRITES</span></h2>
+        <label for="dst_url">Project URL</label>
+        <input id="dst_url" type="text" placeholder="https://yyyy.supabase.co" autocomplete="off">
+        <label for="dst_key">Secret key</label>
+        <input id="dst_key" type="password" placeholder="sb_secret_..." autocomplete="off">
+        <p class="note">A migrate can overwrite or delete target rows that are not on the source.</p>
+      </section>
+    </div>
+
+    <section class="card" style="margin-top:14px">
+      <h2>Options</h2>
+      <label for="project_dir">App folder with supabase/ (optional)</label>
+      <input id="project_dir" type="text" placeholder="../my-app">
+      <label for="functions_env">Functions secrets file (optional)</label>
+      <input id="functions_env" type="text" placeholder=".env.functions">
+      <div class="flags">
+        <label><input id="skip_schema" type="checkbox"> Skip schema</label>
+        <label><input id="skip_users" type="checkbox"> Skip users</label>
+        <label><input id="skip_data" type="checkbox"> Skip data</label>
+        <label><input id="skip_storage" type="checkbox"> Skip storage</label>
+        <label><input id="keep_extra_rows" type="checkbox"> Keep extra target rows</label>
+        <label><input id="with_functions" type="checkbox"> Deploy Edge Functions</label>
+        <label><input id="post_migrate" type="checkbox"> Copy config and webhooks</label>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button data-action="preflight">Preflight</button>
+      <button data-action="dry-run" class="primary">Dry-run</button>
+      <button data-action="diff">Diff</button>
+      <button data-action="migrate" class="danger" id="migrate">Migrate</button>
+      <button data-action="verify">Verify</button>
+    </div>
+    <p id="status">Dry-run required before Migrate.</p>
+    <div id="log" aria-live="polite"></div>
+  </main>
+  <script>
+    const fields = ["src_url", "src_key", "dst_url", "dst_key", "project_dir", "functions_env",
+      "skip_schema", "skip_users", "skip_data", "skip_storage", "keep_extra_rows",
+      "with_functions", "post_migrate"];
+    const logEl = document.getElementById("log");
+    const statusEl = document.getElementById("status");
+    const migrateBtn = document.getElementById("migrate");
+    let dryRunKey = "";
+    let events = null;
+
+    function formState() {
+      const data = {};
+      for (const id of fields) {
+        const el = document.getElementById(id);
+        data[id] = el.type === "checkbox" ? el.checked : el.value.trim();
+      }
+      return data;
+    }
+
+    function fingerprint() {
+      return JSON.stringify(formState());
+    }
+
+    function refreshMigrate() {
+      const ready = dryRunKey && dryRunKey === fingerprint();
+      statusEl.textContent = ready
+        ? "Dry-run matches this form. Migrate still asks for confirm."
+        : "Dry-run required before Migrate. Changing a field or flag clears it.";
+    }
+
+    function appendLog(line) {
+      const row = document.createElement("div");
+      row.textContent = line;
+      logEl.appendChild(row);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function setBusy(busy) {
+      document.querySelectorAll("button").forEach((btn) => { btn.disabled = busy; });
+      if (!busy) refreshMigrate();
+    }
+
+    async function run(action) {
+      if (action === "migrate") {
+        if (!dryRunKey || dryRunKey !== fingerprint()) {
+          alert("Run a dry-run first with the same source, target, and flags.");
+          refreshMigrate();
+          return;
+        }
+        const keep = document.getElementById("keep_extra_rows").checked;
+        const warn = keep
+          ? "Start the real migrate? Source stays read-only. Extra target rows will be kept."
+          : "Start the real migrate? Source stays read-only. Target rows that are not on the source will be deleted.";
+        if (!confirm(warn)) return;
+      }
+      logEl.textContent = "";
+      setBusy(true);
+      statusEl.textContent = "Running " + action + "...";
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ...formState() }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        appendLog(body.error || "Request failed.");
+        if (body.need_dry_run) {
+          dryRunKey = "";
+          alert("Run a dry-run first with the same source, target, and flags.");
+        }
+        setBusy(false);
+        return;
+      }
+      if (events) events.close();
+      events = new EventSource("/api/events");
+      events.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.line) appendLog(msg.line);
+        if (msg.done) {
+          events.close();
+          events = null;
+          if (action === "dry-run" && msg.exit_code === 0) dryRunKey = fingerprint();
+          if (action === "migrate") dryRunKey = "";
+          setBusy(false);
+          statusEl.textContent = action + " finished with exit " + msg.exit_code + ".";
+        }
+      };
+    }
+
+    document.querySelectorAll("button[data-action]").forEach((btn) => {
+      btn.addEventListener("click", () => run(btn.dataset.action));
+    });
+    fields.forEach((id) => {
+      document.getElementById(id).addEventListener("input", () => {
+        if (dryRunKey && dryRunKey !== fingerprint()) dryRunKey = "";
+        refreshMigrate();
+      });
+      document.getElementById(id).addEventListener("change", () => {
+        if (dryRunKey && dryRunKey !== fingerprint()) dryRunKey = "";
+        refreshMigrate();
+      });
+    });
+    refreshMigrate();
+    fetch("/api/status").then((r) => r.json()).then((s) => {
+      appendLog("CLI: " + s.cli);
+    }).catch(() => appendLog("Could not reach local server."));
+  </script>
+</body>
+</html>
